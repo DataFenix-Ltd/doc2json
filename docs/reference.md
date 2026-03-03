@@ -121,6 +121,7 @@ schemas:
 | `doc2json test` | Validate configuration |
 | `doc2json suggest-schema` | Generate schema improvements from feedback |
 | `doc2json accept-suggestion` | Apply suggested schema changes |
+| `doc2json review` | Generate HTML review of extraction results |
 
 ## Schema Assessment
 
@@ -147,6 +148,38 @@ Schemas are versioned automatically:
 This backs up the current schema (e.g., `example_v1.py`) and promotes the new version.
 
 Each JSONL record includes `_schema` and `_schema_version` for traceability.
+
+## Document Chunking
+
+For large documents that exceed `max_chars`, the `chunk` strategy splits text intelligently and extracts each piece:
+
+```yaml
+schemas:
+  - name: contract
+    large_doc_strategy: chunk
+    max_chars: 100000
+```
+
+**How it works:**
+1. Text is split at paragraph boundaries (falling back to sentence, then hard-split)
+2. Each chunk includes ~500 characters of overlap from the previous chunk for context
+3. Each chunk is extracted independently against the same schema
+4. An LLM merge pass combines all partial results into one coherent extraction
+
+**Source grounding:** When chunking is used, each field in the JSONL output includes `_grounding` metadata showing which chunk(s) and character ranges contributed to it.
+
+### Reviewing Extractions
+
+```bash
+doc2json review --schema contract
+# Opens outputs/contract_review.html
+```
+
+The review page shows a two-panel view:
+- **Left**: Original document text with color-coded highlights for each field's source region
+- **Right**: Extracted field values with provenance information
+
+Requires a prior extraction run (`doc2json extract`).
 
 ## Supported Providers
 
