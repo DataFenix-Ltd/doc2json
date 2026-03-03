@@ -279,6 +279,37 @@ class ExtractionEngine:
                     original_error=e,
                 )
 
+        elif self.provider == "lmstudio":
+            # LM Studio is OpenAI-compatible
+            try:
+                from openai import OpenAI
+            except ImportError:
+                raise ProviderError(
+                    f"openai package not installed (required for lmstudio). "
+                    f"Run: pip install doc2json[openai]"
+                )
+
+            # Defaults for LM Studio
+            base_url = self.base_url or "http://localhost:1234/v1"
+            api_key = self.api_key or "lm-studio"
+
+            try:
+                self._client = instructor.from_openai(
+                    OpenAI(
+                        base_url=base_url,
+                        api_key=api_key,
+                    ),
+                    mode=instructor.Mode.TOOLS,
+                )
+                self._lmstudio_base_url = base_url
+                self._lmstudio_api_key = api_key
+            except Exception as e:
+                raise APIError(
+                    f"Failed to initialize LM Studio client: {e}",
+                    provider="lmstudio",
+                    original_error=e,
+                )
+
         elif self.provider == "gemini":
             try:
                 import google.generativeai as genai
@@ -303,7 +334,7 @@ class ExtractionEngine:
         else:
             raise ProviderError(
                 f"Unsupported LLM provider: '{self.provider}'. "
-                f"Supported providers: anthropic, openai, gemini, ollama"
+                f"Supported providers: anthropic, openai, gemini, ollama, lmstudio"
             )
 
         return self._client
@@ -377,15 +408,23 @@ class ExtractionEngine:
                     )
 
     def _fallback_to_json_mode(self) -> bool:
-        """Fall back to JSON mode for Ollama if tools aren't supported.
+        """Fall back to JSON mode if tools aren't supported.
+
+        Works for Ollama and LM Studio providers.
 
         Returns:
             True if fallback was performed, False otherwise
         """
-        if self.provider != "ollama":
+        if self.provider == "ollama":
+            base_url_attr = "_ollama_base_url"
+            api_key_attr = "_ollama_api_key"
+        elif self.provider == "lmstudio":
+            base_url_attr = "_lmstudio_base_url"
+            api_key_attr = "_lmstudio_api_key"
+        else:
             return False
 
-        if not hasattr(self, "_ollama_base_url"):
+        if not hasattr(self, base_url_attr):
             return False
 
         try:
@@ -395,8 +434,8 @@ class ExtractionEngine:
             logger.info("Model doesn't support tools, falling back to JSON mode")
             self._client = instructor.from_openai(
                 OpenAI(
-                    base_url=self._ollama_base_url,
-                    api_key=self._ollama_api_key,
+                    base_url=getattr(self, base_url_attr),
+                    api_key=getattr(self, api_key_attr),
                 ),
                 mode=instructor.Mode.JSON,
             )
