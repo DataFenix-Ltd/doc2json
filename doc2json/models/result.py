@@ -42,6 +42,23 @@ class Assessment(BaseModel):
     )
 
 
+class FieldGrounding(BaseModel):
+    """Source location for a single field's extracted value."""
+    chunks: list[int] = Field(description="Which chunk(s) contributed this field")
+    char_start: int = Field(description="Start offset in original document")
+    char_end: int = Field(description="End offset in original document")
+
+
+class Grounding(BaseModel):
+    """Source grounding metadata for a chunked extraction."""
+    chunks_used: int = Field(description="Total number of chunks")
+    total_chars: int = Field(description="Total characters in original document")
+    fields: dict[str, FieldGrounding] = Field(
+        default_factory=dict,
+        description="Per-field source location mapping"
+    )
+
+
 class ExtractionResult(BaseModel):
     """Wrapper for extraction results with optional assessment."""
 
@@ -64,6 +81,10 @@ class ExtractionResult(BaseModel):
     original_chars: Optional[int] = Field(
         default=None,
         description="Original character count if document was truncated"
+    )
+    grounding: Optional[Grounding] = Field(
+        default=None,
+        description="Source grounding metadata (present when chunking was used)"
     )
 
     def to_output_dict(self) -> dict[str, Any]:
@@ -93,6 +114,21 @@ class ExtractionResult(BaseModel):
                 "ambiguous_fields": self.assessment.ambiguous_fields,
                 "review_notes": self.assessment.review_notes,
                 "schema_suggestions": [s.model_dump() for s in self.assessment.schema_suggestions],
+            }
+
+        # Add grounding if present
+        if self.grounding:
+            result["_grounding"] = {
+                "chunks_used": self.grounding.chunks_used,
+                "total_chars": self.grounding.total_chars,
+                "fields": {
+                    name: {
+                        "chunks": fg.chunks,
+                        "char_start": fg.char_start,
+                        "char_end": fg.char_end,
+                    }
+                    for name, fg in self.grounding.fields.items()
+                },
             }
 
         return result

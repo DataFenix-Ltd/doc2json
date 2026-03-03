@@ -191,3 +191,40 @@ class TestExtractionResult:
         assert output["title"] == "Document"
         assert output["items"] == [{"name": "Item 1"}, {"name": "Item 2"}]
         assert output["metadata"] == {"author": "John"}
+
+
+class TestGrounding:
+    def test_grounding_in_output_dict(self):
+        from doc2json.models.result import ExtractionResult, FieldGrounding, Grounding
+
+        grounding = Grounding(
+            chunks_used=2,
+            total_chars=10000,
+            fields={
+                "title": FieldGrounding(chunks=[0], char_start=0, char_end=5000),
+                "items": FieldGrounding(chunks=[0, 1], char_start=0, char_end=10000),
+            },
+        )
+        result = ExtractionResult(
+            source_file="test.pdf",
+            schema_name="test",
+            schema_version="1",
+            data={"title": "Hello", "items": ["a", "b"]},
+            grounding=grounding,
+        )
+        output = result.to_output_dict()
+        assert "_grounding" in output
+        assert output["_grounding"]["chunks_used"] == 2
+        assert output["_grounding"]["fields"]["title"]["chunks"] == [0]
+
+    def test_no_grounding_omitted(self):
+        from doc2json.models.result import ExtractionResult
+
+        result = ExtractionResult(
+            source_file="test.pdf",
+            schema_name="test",
+            schema_version="1",
+            data={"title": "Hello"},
+        )
+        output = result.to_output_dict()
+        assert "_grounding" not in output
