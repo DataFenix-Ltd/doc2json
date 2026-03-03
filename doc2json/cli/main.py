@@ -350,6 +350,72 @@ def apply(schema):
 
 
 @cli.command()
+@click.option("--schema", "-s", help="Schema to review")
+def review(schema):
+    """Generate an HTML review of extraction results."""
+    try:
+        config = load_config()
+        schema_config = _get_schema_config(config, schema)
+        schema_name = schema_config.name
+
+        # Find JSONL output
+        output_path = Path(f"outputs/{schema_name}.jsonl")
+        if not output_path.exists():
+            click.echo(f"No extraction output found at {output_path}", err=True)
+            click.echo(f"Run 'doc2json extract --schema {schema_name}' first.", err=True)
+            return
+
+        # Load extraction records
+        records = []
+        with open(output_path) as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    records.append(json.loads(line))
+
+        if not records:
+            click.echo("No extraction records found.", err=True)
+            return
+
+        click.echo(f"Loaded {len(records)} extraction(s) from {output_path}")
+
+        # Re-parse source documents to get original text
+        from doc2json.core.parsers import parse_document
+
+        source_config = config.get_source_config(schema_config)
+        source_texts = {}
+        for record in records:
+            source_file = record.get("_source_file", "")
+            if source_file and source_file not in source_texts:
+                # Try to find and parse the source file
+                source_path = Path(source_config.config.get("path", f"sources/{schema_name}")) / source_file
+                if source_path.exists():
+                    try:
+                        source_texts[source_file] = parse_document(str(source_path))
+                    except Exception as e:
+                        click.echo(f"Warning: Could not parse {source_file}: {e}")
+                        source_texts[source_file] = f"[Could not parse: {e}]"
+                else:
+                    source_texts[source_file] = "[Source file not found]"
+
+        # Generate HTML
+        from doc2json.core.visualization import generate_review_html
+
+        html_content = generate_review_html(records, source_texts, schema_name=schema_name)
+
+        # Write output
+        review_path = Path(f"outputs/{schema_name}_review.html")
+        review_path.parent.mkdir(parents=True, exist_ok=True)
+        review_path.write_text(html_content)
+
+        click.echo(f"Wrote review to: {review_path}")
+        click.echo(f"Open in browser: open {review_path}")
+
+    except Exception as e:
+        click.echo(f"Error: {e}", err=True)
+
+
+@cli.command()
 @click.argument("name")
 @click.option("--sample", "-f", type=click.Path(exists=True), help="Sample document to analyze")
 def define(name, sample):
