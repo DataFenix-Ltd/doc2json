@@ -533,6 +533,60 @@ class ExtractionEngine:
         # Fallback if not a tuple (shouldn't happen)
         return ExtractionResponse(data=result, tokens=None)
 
+    def merge_extractions(
+        self, partials: list[BaseModel], schema: Type[BaseModel]
+    ) -> ExtractionResponse:
+        """Merge multiple partial extractions into one coherent result.
+
+        Used when a document is chunked: each chunk produces a partial extraction,
+        and this method asks the LLM to combine them into a single schema instance.
+
+        Args:
+            partials: List of partial extraction results (same schema type)
+            schema: Pydantic model class for the output
+
+        Returns:
+            ExtractionResponse with merged data and token usage
+        """
+        client = self._get_client()
+
+        partials_text = ""
+        for i, partial in enumerate(partials):
+            partial_json = json.dumps(partial.model_dump(mode="json"), indent=2)
+            partials_text += f"\nPartial extraction {i + 1} (from section {i + 1} of the document):\n{partial_json}\n"
+
+        prompt = f"""Merge these partial extractions from different sections of the same document into one coherent result.
+Deduplicate list items. Resolve conflicts by preferring the most complete value.
+Combine all information — do not drop fields that appear in only one partial.
+
+{partials_text}
+
+Return a single merged result."""
+
+        def _do_merge():
+            if self.provider == "anthropic":
+                return client.messages.create_with_completion(
+                    model=self.model,
+                    max_tokens=4096,
+                    messages=[{"role": "user", "content": prompt}],
+                    response_model=schema,
+                )
+            else:
+                return client.chat.completions.create_with_completion(
+                    model=self.model,
+                    messages=[{"role": "user", "content": prompt}],
+                    response_model=schema,
+                )
+
+        result = self._call_with_retry(_do_merge)
+
+        if isinstance(result, tuple) and len(result) == 2:
+            data, completion = result
+            tokens = _extract_token_usage(completion)
+            return ExtractionResponse(data=data, tokens=tokens)
+
+        return ExtractionResponse(data=result, tokens=None)
+
     def assess(
         self,
         text: str,
