@@ -294,6 +294,29 @@ Sources: [Ollama Structured Outputs](https://ollama.com/blog/structured-outputs)
 
 ---
 
+### LM Studio (Local)
+
+**Best for**: Local inference with a GUI, easy model management, no command line needed
+
+```yaml
+llm:
+  provider: lmstudio
+  model: qwen2.5-7b-instruct  # Whatever model is loaded in LM Studio
+```
+
+**Setup**:
+1. Download LM Studio from https://lmstudio.ai
+2. Load a model in the app
+3. Start the local server (toggle in the app, or Developer tab)
+
+The server runs at `http://localhost:1234/v1` by default.
+
+No API key needed. No data leaves your machine.
+
+**Automatic fallback**: Like Ollama, doc2json automatically falls back from TOOLS mode to JSON mode if a model doesn't support function calling.
+
+---
+
 ## Model Selection Guide
 
 ### By Use Case

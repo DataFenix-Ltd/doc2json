@@ -65,3 +65,7 @@ llm:
 # llm:
 #   provider: ollama
 #   model: llama3.3
+
+# llm:
+#   provider: lmstudio
+#   model: qwen2.5-7b-instruct
