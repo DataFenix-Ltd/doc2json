@@ -162,12 +162,13 @@ class TestSizeStrategyApplication:
         text = "Short document"
         doc_info = DocumentInfo(file_path="/test.txt", char_count=len(text))
 
-        result_text, was_truncated = tool._apply_size_strategy(
+        result_text, was_truncated, chunks = tool._apply_size_strategy(
             text, doc_info, schema_config
         )
 
         assert result_text == text
         assert was_truncated is False
+        assert chunks is None
 
     def test_truncate_strategy(self):
         """Test truncate strategy cuts text and adds marker."""
@@ -179,7 +180,7 @@ class TestSizeStrategyApplication:
         text = "A" * 500  # 500 chars, limit is 100
         doc_info = DocumentInfo(file_path="/test.txt", char_count=len(text))
 
-        result_text, was_truncated = tool._apply_size_strategy(
+        result_text, was_truncated, chunks = tool._apply_size_strategy(
             text, doc_info, schema_config
         )
 
@@ -187,6 +188,7 @@ class TestSizeStrategyApplication:
         assert result_text.startswith("A" * 100)
         assert "truncated" in result_text.lower()
         assert was_truncated is True
+        assert chunks is None
 
     def test_fail_strategy_raises(self):
         """Test fail strategy raises DocumentTooLargeError."""
@@ -214,12 +216,13 @@ class TestSizeStrategyApplication:
         text = "A" * 500
         doc_info = DocumentInfo(file_path="/test.txt", char_count=len(text))
 
-        result_text, was_truncated = tool._apply_size_strategy(
+        result_text, was_truncated, chunks = tool._apply_size_strategy(
             text, doc_info, schema_config
         )
 
         assert result_text == text
         assert was_truncated is False
+        assert chunks is None
 
 
 class TestExtractionResultTruncation:

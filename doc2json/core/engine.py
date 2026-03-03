@@ -10,6 +10,7 @@ from doc2json.core.parsers import parse_document, get_registry
 from doc2json.core.parsers.pdf import PDFParser
 from doc2json.core.extraction import load_schema, get_schema_version, ExtractionEngine
 from doc2json.core.schema_analysis import analyze_schema
+from doc2json.core.chunking import chunk_text, TextChunk
 from doc2json.core.exceptions import DocumentTooLargeError, EmptyDocumentError
 from doc2json.models.result import ExtractionResult
 from doc2json.models.document import DocumentInfo
@@ -139,14 +140,81 @@ class SchemaTool:
 
                     # Get document info and apply size strategy
                     doc_info = self._get_document_info(str(file_path), text)
-                    text, was_truncated = self._apply_size_strategy(
+                    text, was_truncated, chunks = self._apply_size_strategy(
                         text, doc_info, schema_config
                     )
 
-                    # Extract structured data with metadata
-                    extract_response = engine.extract_with_metadata(text, schema_class)
-                    extracted = extract_response.data
-                    extract_tokens = extract_response.tokens
+                    grounding = None
+                    if chunks:
+                        # Chunked extraction: extract each chunk, then merge
+                        from doc2json.models.result import Grounding, FieldGrounding
+
+                        partials = []
+                        chunk_tokens = TokenUsage(input_tokens=0, output_tokens=0)
+                        context_tail = ""
+
+                        for chunk in chunks:
+                            # Build prompt with cross-chunk context
+                            if context_tail:
+                                chunk_prompt = (
+                                    "[Previous context — do not extract from this section]\n"
+                                    f"{context_tail}\n\n"
+                                    "[Document text — extract from this section]\n"
+                                    f"{chunk.text}"
+                                )
+                            else:
+                                chunk_prompt = chunk.text
+
+                            chunk_response = engine.extract_with_metadata(
+                                chunk_prompt, schema_class
+                            )
+                            partials.append(chunk_response.data)
+                            if chunk_response.tokens:
+                                chunk_tokens = TokenUsage(
+                                    input_tokens=chunk_tokens.input_tokens + chunk_response.tokens.input_tokens,
+                                    output_tokens=chunk_tokens.output_tokens + chunk_response.tokens.output_tokens,
+                                )
+
+                            # Keep tail of this chunk as context for next
+                            context_tail = chunk.text[-500:] if len(chunk.text) > 500 else chunk.text
+
+                        # Merge partial extractions
+                        merge_response = engine.merge_extractions(partials, schema_class)
+                        extracted = merge_response.data
+                        if merge_response.tokens:
+                            chunk_tokens = TokenUsage(
+                                input_tokens=chunk_tokens.input_tokens + merge_response.tokens.input_tokens,
+                                output_tokens=chunk_tokens.output_tokens + merge_response.tokens.output_tokens,
+                            )
+                        extract_tokens = chunk_tokens
+
+                        # Build grounding: track which chunks had non-empty fields
+                        field_sources = {}
+                        for field_name in schema_class.model_fields:
+                            contributing_chunks = []
+                            for i, partial in enumerate(partials):
+                                val = getattr(partial, field_name, None)
+                                if val is not None and val != "" and val != [] and val != {}:
+                                    contributing_chunks.append(i)
+                            if contributing_chunks:
+                                first_chunk = chunks[contributing_chunks[0]]
+                                last_chunk = chunks[contributing_chunks[-1]]
+                                field_sources[field_name] = FieldGrounding(
+                                    chunks=contributing_chunks,
+                                    char_start=first_chunk.char_start,
+                                    char_end=last_chunk.char_end,
+                                )
+
+                        grounding = Grounding(
+                            chunks_used=len(chunks),
+                            total_chars=doc_info.char_count,
+                            fields=field_sources,
+                        )
+                    else:
+                        # Standard single-pass extraction
+                        extract_response = engine.extract_with_metadata(text, schema_class)
+                        extracted = extract_response.data
+                        extract_tokens = extract_response.tokens
 
                     # Build result
                     result = ExtractionResult(
@@ -156,6 +224,7 @@ class SchemaTool:
                         data=extracted.model_dump(mode="json"),
                         truncated=was_truncated,
                         original_chars=doc_info.char_count if was_truncated else None,
+                        grounding=grounding,
                     )
 
                     # Optionally assess the extraction
@@ -274,7 +343,7 @@ class SchemaTool:
 
     def _apply_size_strategy(
         self, text: str, doc_info: DocumentInfo, schema_config: SchemaConfig
-    ) -> Tuple[str, bool]:
+    ) -> Tuple[str, bool, Optional[list]]:
         """Apply the configured strategy for large documents.
 
         Args:
@@ -283,7 +352,8 @@ class SchemaTool:
             schema_config: Schema configuration with strategy settings
 
         Returns:
-            Tuple of (processed_text, was_truncated)
+            Tuple of (processed_text, was_truncated, chunks)
+            chunks is a list of TextChunk when strategy is CHUNK, None otherwise.
 
         Raises:
             DocumentTooLargeError: If strategy is FAIL and doc exceeds limit
@@ -300,7 +370,7 @@ class SchemaTool:
 
         # Check if we need to do anything
         if not doc_info.exceeds_limit(max_chars):
-            return text, False
+            return text, False, None
 
         # Apply strategy
         if strategy == LargeDocStrategy.FULL:
@@ -309,7 +379,7 @@ class SchemaTool:
                 f"Document exceeds {max_chars:,} chars but sending full "
                 f"(large_doc_strategy=full)"
             )
-            return text, False
+            return text, False, None
 
         elif strategy == LargeDocStrategy.TRUNCATE:
             # Truncate to max_chars
@@ -319,7 +389,7 @@ class SchemaTool:
             truncated_text = text[:max_chars]
             # Add marker so LLM knows content was cut
             truncated_text += "\n\n[... document truncated due to size limits ...]"
-            return truncated_text, True
+            return truncated_text, True, None
 
         elif strategy == LargeDocStrategy.FAIL:
             raise DocumentTooLargeError(
@@ -329,8 +399,17 @@ class SchemaTool:
                 max_chars=max_chars,
             )
 
+        elif strategy == LargeDocStrategy.CHUNK:
+            self.logger.info(
+                f"Chunking document ({doc_info.char_count:,} chars) into "
+                f"chunks of ~{max_chars:,} chars"
+            )
+            chunks = chunk_text(text, max_chars)
+            self.logger.info(f"Split into {len(chunks)} chunks")
+            return text, False, chunks
+
         # Should never reach here
-        return text, False
+        return text, False, None
 
     def _write_metadata(self, meta_path: Path, run_meta: RunMetadata):
         """Write metadata to a .meta.jsonl file.
