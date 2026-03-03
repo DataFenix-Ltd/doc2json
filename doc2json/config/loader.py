@@ -30,6 +30,7 @@ class LargeDocStrategy(str, Enum):
     FULL = "full"        # Send entire document (may fail on very large)
     TRUNCATE = "truncate"  # Truncate to max_chars with warning
     FAIL = "fail"        # Raise error if document exceeds limit
+    CHUNK = "chunk"        # Split into chunks, extract each, merge with LLM
 
 
 @dataclass

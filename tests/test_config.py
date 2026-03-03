@@ -323,3 +323,23 @@ class TestLLMConfig:
         config = LLMConfig(provider="openai", model="gpt-4o")
         assert config.provider == "openai"
         assert config.model == "gpt-4o"
+
+
+class TestChunkStrategy:
+    def test_chunk_strategy_in_config(self, tmp_path):
+        config_yaml = """
+schemas:
+  - name: test
+    large_doc_strategy: chunk
+
+llm:
+  provider: anthropic
+"""
+        config_file = tmp_path / "doc2json.yml"
+        config_file.write_text(config_yaml)
+        config = load_config(str(config_file))
+        assert config.schemas[0].large_doc_strategy.value == "chunk"
+
+    def test_chunk_strategy_enum_value(self):
+        from doc2json.config.loader import LargeDocStrategy
+        assert LargeDocStrategy.CHUNK == "chunk"
