@@ -221,3 +221,70 @@ def build_grounding(
             fields[field_name] = FieldGrounding(evidences=evidence_list)
 
     return Grounding(mode=mode, fields=fields)
+
+
+def build_grounding_from_extracted(
+    extracted: BaseModel,
+    source_text: str,
+    mode: str,
+) -> "Grounding":
+    """Build grounding by aligning extracted field values against source text.
+
+    Used for chunked extraction where the LLM didn't return evidence fields.
+    Uses the extracted values themselves as search terms.
+
+    Args:
+        extracted: The merged extraction result
+        source_text: The full original document text
+        mode: "basic" or "full"
+
+    Returns:
+        Grounding model instance
+    """
+    from doc2json.models.result import Grounding
+
+    data = extracted.model_dump(mode="json")
+    evidences: dict[str, list[str]] = {}
+
+    for field_name, value in data.items():
+        quotes = _extract_quotes_from_value(value, mode)
+        if quotes:
+            evidences[field_name] = quotes[:MAX_EVIDENCES_PER_FIELD]
+
+    aligned = align_evidences(evidences, source_text)
+    fields = {}
+    for field_name, evidence_list in aligned.items():
+        # Only include fields where at least one evidence aligned
+        successful = [e for e in evidence_list if e.alignment != "failed"]
+        if successful:
+            fields[field_name] = FieldGrounding(evidences=successful)
+
+    return Grounding(mode=mode, fields=fields)
+
+
+def _extract_quotes_from_value(value: Any, mode: str) -> list[str]:
+    """Extract searchable quote strings from a field value.
+
+    For strings: use the value directly (truncated to 200 chars).
+    For lists of dicts (nested models): use string values from each item.
+    For other types: skip.
+    """
+    if isinstance(value, str):
+        # Use first 200 chars as the search quote
+        quote = value[:200].strip()
+        return [quote] if quote else []
+
+    if isinstance(value, list):
+        quotes = []
+        for item in value:
+            if isinstance(item, dict):
+                # Pull first string field as representative quote
+                for v in item.values():
+                    if isinstance(v, str) and len(v) > 10:
+                        quotes.append(v[:200].strip())
+                        break
+            elif isinstance(item, str) and len(item) > 5:
+                quotes.append(item[:200].strip())
+        return quotes
+
+    return []

@@ -140,6 +140,7 @@ class SchemaTool:
 
                     # Get document info and apply size strategy
                     doc_info = self._get_document_info(str(file_path), text)
+                    original_text = text  # Keep full text for grounding alignment
                     text, was_truncated, chunks = self._apply_size_strategy(
                         text, doc_info, schema_config
                     )
@@ -183,6 +184,13 @@ class SchemaTool:
                             )
                         extract_tokens = chunk_tokens
 
+                        # Build grounding from merged result if enabled
+                        if schema_config.grounding != "off":
+                            from doc2json.core.grounding import build_grounding_from_extracted
+                            grounding = build_grounding_from_extracted(
+                                extracted, original_text, mode=schema_config.grounding
+                            )
+
                     elif schema_config.grounding != "off":
                         # Grounded single-pass extraction
                         from doc2json.core.grounding import extract_evidences, build_grounding
@@ -194,7 +202,7 @@ class SchemaTool:
                             grounded_response.data, mode=schema_config.grounding
                         )
                         grounding = build_grounding(
-                            evidences, text, mode=schema_config.grounding
+                            evidences, original_text, mode=schema_config.grounding
                         )
 
                         extracted = schema_class(**clean_data)
