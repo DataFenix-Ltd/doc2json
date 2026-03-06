@@ -111,6 +111,42 @@ def extract(schema, dry_run):
     """Run the extraction pipeline."""
     try:
         config = load_config()
+
+        # Upfront validation for single-schema runs
+        if schema:
+            schema_config = config.get_schema(schema)
+            if not schema_config:
+                available = [s.name for s in config.schemas]
+                raise click.ClickException(
+                    f"Schema '{schema}' not found in doc2json.yml. "
+                    + (f"Available: {', '.join(available)}" if available else
+                       f"Run: doc2json define {schema}")
+                )
+
+            schema_path = Path(f"schemas/{schema}.py")
+            if not schema_path.exists():
+                raise click.ClickException(
+                    f"Schema file not found: {schema_path}\n"
+                    f"Run: doc2json define {schema}"
+                )
+
+            sources_path = Path(f"sources/{schema}")
+            if not sources_path.exists():
+                raise click.ClickException(
+                    f"Sources directory not found: {sources_path}/\n"
+                    f"Create it and add your documents:\n"
+                    f"  mkdir -p {sources_path} && cp your_docs/* {sources_path}/"
+                )
+
+            SKIP_FILES = {".gitkeep", ".gitignore", ".DS_Store"}
+            docs = [f for f in sources_path.iterdir() if f.is_file() and f.name not in SKIP_FILES]
+            if not docs:
+                raise click.ClickException(
+                    f"No documents found in {sources_path}/\n"
+                    f"Add documents before extracting:\n"
+                    f"  cp your_docs/* {sources_path}/"
+                )
+
         engine = SchemaTool(config)
         if dry_run:
             engine.dry_run(schema_name=schema)
@@ -118,12 +154,13 @@ def extract(schema, dry_run):
             click.echo("Run without --dry-run to start real extraction.")
         else:
             engine.run(schema_name=schema)
-            # Find output path from config
             schema_config = _get_schema_config(config, schema)
             output_path = f"outputs/{schema_config.name}.jsonl"
             click.echo(f"\n✨ Extraction complete! Results saved to: {output_path}")
             click.echo(f"  - View results:  cat {output_path} | head -n 5")
             click.echo(f"  - Refine schema: doc2json improve --schema {schema_config.name}")
+    except click.ClickException:
+        raise
     except Exception as e:
         click.echo(f"Error: {e}", err=True)
 
