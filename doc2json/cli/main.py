@@ -456,7 +456,7 @@ def review(schema):
         review_path.write_text(html_content)
 
         click.echo(f"Wrote review to: {review_path}")
-        click.echo(f"Open in browser: open {review_path}")
+        click.launch(str(review_path))
 
     except Exception as e:
         click.echo(f"Error: {e}", err=True)
@@ -482,7 +482,7 @@ def define(name, sample):
         # 1. Archetype
         archetype = None
         available_archetypes = list(ARCHETYPES.keys())
-        click.echo(f"\n[1/5] Select a document archetype to guide design:")
+        click.echo(f"\n[1/6] Select a document archetype to guide design:")
         for i, arch in enumerate(available_archetypes, 1):
             desc = ARCHETYPES[arch]["description"]
             click.echo(f"  {i}. {arch} - {desc}")
@@ -499,29 +499,39 @@ def define(name, sample):
             doc_type = click.prompt("\nWhat type of document is this? (e.g. Purchase Order, Legal Waiver)")
 
         # 2. Specificity
-        click.echo(f"\n[2/5] Add specificity:")
+        click.echo(f"\n[2/6] Add specificity:")
         specificity = click.prompt("Any specific domain, industry, or country context? (e.g. UK law, Real Estate, Healthcare)", default="General", show_default=True)
 
         # 3. Description
-        click.echo(f"\n[3/5] Describe requirements:")
+        click.echo(f"\n[3/6] Describe requirements:")
         description = click.prompt("Briefly describe what information you want to extract")
         full_description = f"{description}. Context: {specificity}"
 
         # 4. Large document strategy
-        click.echo(f"\n[4/5] How should large documents be handled?")
+        click.echo(f"\n[4/6] How should large documents be handled?")
         click.echo("  1. truncate - Cut to size limit (fastest, may miss data)")
         click.echo("  2. chunk    - Split and extract each part, then merge (thorough)")
         click.echo("  3. fail     - Stop if document exceeds limit")
         strategy = click.prompt("Strategy", type=click.Choice(["truncate", "chunk", "fail"]), default="truncate")
 
-        # 5. Sample document
+        # 5. Output destination
+        click.echo(f"\n[5/6] Where should extracted data be saved?")
+        click.echo("  1. jsonl     - Local JSON Lines file (default)")
+        click.echo("  2. postgres  - PostgreSQL database")
+        click.echo("  3. mongodb   - MongoDB collection")
+        click.echo("  4. snowflake - Snowflake table")
+        click.echo("  5. bigquery  - BigQuery table")
+        destination = click.prompt("Destination", type=click.Choice(["jsonl", "postgres", "mongodb", "snowflake", "bigquery"]), default="jsonl")
+        destination_hint = destination if destination != "jsonl" else None
+
+        # 6. Sample document
         sample_text = ""
         if sample:
-            click.echo(f"\n[5/5] Parsing sample document: {sample}...")
+            click.echo(f"\n[6/6] Parsing sample document: {sample}...")
             sample_text = parse_document(str(sample))
             click.echo(f"Extracted {len(sample_text)} characters.")
         else:
-            click.echo(f"\n[5/5] No sample document provided. Proceeding with description only.")
+            click.echo(f"\n[6/6] No sample document provided. Proceeding with description only.")
 
         # Generate schema
         click.echo("\n--- Generating Pydantic schema via LLM ---")
@@ -562,13 +572,19 @@ def define(name, sample):
         sources_path = Path(f"sources/{name}")
         ensure_directory(str(sources_path))
 
-        update_config_schema(name, large_doc_strategy=strategy)
+        update_config_schema(name, large_doc_strategy=strategy, destination_hint=destination_hint)
 
         # Summary
         click.echo(f"\nCreated:")
         click.echo(f"  schemas/{name}.py")
         click.echo(f"  sources/{name}/          (add your documents here)")
         click.echo(f"  Updated doc2json.yml")
+        if destination_hint:
+            click.echo(f"\nOutput: outputs/{name}.jsonl (default)")
+            click.echo(f"  To use {destination} instead, uncomment the destination")
+            click.echo(f"  block in doc2json.yml and fill in your connection details.")
+        else:
+            click.echo(f"\nOutput: outputs/{name}.jsonl")
         click.echo(f"\nNext: Add documents to sources/{name}/ then run:")
         click.echo(f"  doc2json extract --schema {name}")
 
