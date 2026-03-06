@@ -117,6 +117,11 @@ def generate_review_html(
     .evidence-quote {{ font-size: 0.75rem; color: #64748b; margin-top: 0.25rem; font-style: italic; }}
     .evidence-failed {{ color: #dc2626; }}
     .evidence-pos {{ font-size: 0.65rem; color: #94a3b8; }}
+    .list-item-card {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 0.375rem; padding: 0.5rem 0.75rem; margin-bottom: 0.5rem; }}
+    .item-index {{ font-size: 0.7rem; font-weight: 700; color: #94a3b8; margin-bottom: 0.25rem; }}
+    .item-field {{ font-size: 0.8rem; margin-bottom: 0.25rem; line-height: 1.4; }}
+    .item-field-name {{ font-weight: 600; color: #475569; }}
+    .item-nested {{ font-size: 0.75rem; color: #94a3b8; }}
 </style>
 </head>
 <body>
@@ -190,48 +195,138 @@ def _render_fields(data_fields: dict, grounding: dict | None) -> str:
 
     rows = []
     for name, value in data_fields.items():
-        if isinstance(value, (list, dict)):
+        # Check for per-item grounding (dot-notation keys like name.0.title)
+        nested = {k: v for k, v in fields_info.items() if k.startswith(f"{name}.")}
+
+        if isinstance(value, list) and nested and all(isinstance(v, dict) for v in value):
+            # Render list of dicts as per-item cards with inline evidence
+            rows.append(_render_list_field(name, value, nested, field_names))
+        elif isinstance(value, (list, dict)):
             value_str = html.escape(json.dumps(value, indent=2))
             value_html = f"<pre>{value_str}</pre>"
+            source_html = ""
+            if name in fields_info:
+                source_html = _render_evidence_block(name, fields_info[name], field_names)
+            rows.append(
+                f'<div class="field-row">'
+                f'<div class="field-name">{html.escape(name)}</div>'
+                f'<div class="field-value">{value_html}</div>'
+                f'{source_html}'
+                f'</div>'
+            )
         else:
             value_html = html.escape(str(value)) if value is not None else "<em>null</em>"
+            source_html = ""
+            if name in fields_info:
+                source_html = _render_evidence_block(name, fields_info[name], field_names)
+            rows.append(
+                f'<div class="field-row">'
+                f'<div class="field-name">{html.escape(name)}</div>'
+                f'<div class="field-value">{value_html}</div>'
+                f'{source_html}'
+                f'</div>'
+            )
 
-        source_html = ""
-        if name in fields_info:
-            info = fields_info[name]
-            evidences = info.get("evidences", [])
-            color_idx = field_names.index(name) if name in field_names else 0
-            color = FIELD_COLORS[color_idx % len(FIELD_COLORS)]
+    return "".join(rows)
 
-            evidence_parts = []
-            for e in evidences:
-                quote = html.escape(e.get("quote", ""))
-                alignment = e.get("alignment", "none")
-                if alignment == "failed":
-                    evidence_parts.append(
-                        f'<div class="evidence-quote evidence-failed">'
-                        f'&ldquo;{quote}&rdquo; <em>(could not locate in source)</em></div>'
-                    )
-                else:
-                    char_start = e.get("char_start", 0)
-                    char_end = e.get("char_end", 0)
-                    evidence_parts.append(
-                        f'<div class="evidence-quote">'
-                        f'<span class="color-dot" style="background:{color}"></span>'
-                        f'&ldquo;{quote}&rdquo; '
-                        f'<span class="evidence-pos">(chars {char_start:,}\u2013{char_end:,}, {alignment})</span>'
-                        f'</div>'
-                    )
 
-            if evidence_parts:
-                source_html = f'<div class="field-source">{"".join(evidence_parts)}</div>'
+def _render_list_field(
+    name: str, items: list[dict], nested: dict, field_names: list[str]
+) -> str:
+    """Render a list-of-dicts field with per-item evidence cards."""
+    item_cards = []
+    for i, item in enumerate(items):
+        field_rows = []
+        for key, val in item.items():
+            grounding_key = f"{name}.{i}.{key}"
+            if isinstance(val, str):
+                escaped = html.escape(val[:300])
+                if len(val) > 300:
+                    escaped += "&hellip;"
+                val_html = escaped
+            elif val is None:
+                val_html = "<em>null</em>"
+            elif isinstance(val, list):
+                val_html = f'<span class="item-nested">{len(val)} item(s)</span>'
+            elif isinstance(val, dict):
+                summary = ", ".join(
+                    f"{k}: {html.escape(str(v)[:50])}" for k, v in val.items()
+                )
+                val_html = f'<span class="item-nested">{{{summary}}}</span>'
+            else:
+                val_html = html.escape(str(val))
 
-        rows.append(
-            f'<div class="field-row">'
-            f'<div class="field-name">{html.escape(name)}</div>'
-            f'<div class="field-value">{value_html}</div>'
-            f'{source_html}'
+            evidence_html = ""
+            if grounding_key in nested:
+                info = nested[grounding_key]
+                color_idx = field_names.index(grounding_key) if grounding_key in field_names else 0
+                color = FIELD_COLORS[color_idx % len(FIELD_COLORS)]
+                for e in info.get("evidences", []):
+                    quote = html.escape(e.get("quote", "")[:120])
+                    alignment = e.get("alignment", "none")
+                    if alignment == "failed":
+                        evidence_html += (
+                            f'<div class="evidence-quote evidence-failed">'
+                            f'&ldquo;{quote}&rdquo; <em>(not found)</em></div>'
+                        )
+                    else:
+                        evidence_html += (
+                            f'<div class="evidence-quote">'
+                            f'<span class="color-dot" style="background:{color}"></span>'
+                            f'&ldquo;{quote}&rdquo; '
+                            f'<span class="evidence-pos">({alignment})</span>'
+                            f'</div>'
+                        )
+
+            field_rows.append(
+                f'<div class="item-field">'
+                f'<span class="item-field-name">{html.escape(key)}:</span> '
+                f'{val_html}'
+                f'{evidence_html}'
+                f'</div>'
+            )
+
+        item_cards.append(
+            f'<div class="list-item-card">'
+            f'<div class="item-index">#{i}</div>'
+            f'{"".join(field_rows)}'
             f'</div>'
         )
 
-    return "".join(rows)
+    return (
+        f'<div class="field-row">'
+        f'<div class="field-name">{html.escape(name)} ({len(items)} items)</div>'
+        f'<div class="field-value">{"".join(item_cards)}</div>'
+        f'</div>'
+    )
+
+
+def _render_evidence_block(field_name: str, info: dict, field_names: list[str]) -> str:
+    """Render evidence block for a single grounding field entry."""
+    evidences = info.get("evidences", [])
+    color_idx = field_names.index(field_name) if field_name in field_names else 0
+    color = FIELD_COLORS[color_idx % len(FIELD_COLORS)]
+
+    evidence_parts = []
+    for e in evidences:
+        quote = html.escape(e.get("quote", ""))
+        alignment = e.get("alignment", "none")
+        if alignment == "failed":
+            evidence_parts.append(
+                f'<div class="evidence-quote evidence-failed">'
+                f'&ldquo;{quote}&rdquo; <em>(could not locate in source)</em></div>'
+            )
+        else:
+            char_start = e.get("char_start", 0)
+            char_end = e.get("char_end", 0)
+            evidence_parts.append(
+                f'<div class="evidence-quote">'
+                f'<span class="color-dot" style="background:{color}"></span>'
+                f'&ldquo;{quote}&rdquo; '
+                f'<span class="evidence-pos">(chars {char_start:,}\u2013{char_end:,}, {alignment})</span>'
+                f'</div>'
+            )
+
+    if evidence_parts:
+        return f'<div class="field-source">{"".join(evidence_parts)}</div>'
+    return ""

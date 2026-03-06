@@ -193,7 +193,10 @@ class SchemaTool:
 
                     elif schema_config.grounding != "off":
                         # Grounded single-pass extraction
-                        from doc2json.core.grounding import extract_evidences, build_grounding
+                        from doc2json.core.grounding import (
+                            extract_evidences, build_grounding,
+                            build_grounding_from_extracted,
+                        )
 
                         grounded_response = engine.extract_grounded(
                             text, schema_class, mode=schema_config.grounding
@@ -207,6 +210,26 @@ class SchemaTool:
 
                         extracted = schema_class(**clean_data)
                         extract_tokens = grounded_response.tokens
+
+                        # Enrich: for list fields where top-level evidence failed,
+                        # add per-item grounding from extracted values
+                        value_grounding = build_grounding_from_extracted(
+                            extracted, original_text, mode=schema_config.grounding
+                        )
+                        for fname, fg in value_grounding.fields.items():
+                            if "." in fname and fname not in grounding.fields:
+                                grounding.fields[fname] = fg
+                        # Remove top-level list entries that failed alignment
+                        for fname in list(grounding.fields.keys()):
+                            if "." not in fname and any(
+                                k.startswith(f"{fname}.") for k in grounding.fields
+                            ):
+                                all_failed = all(
+                                    e.alignment == "failed"
+                                    for e in grounding.fields[fname].evidences
+                                )
+                                if all_failed:
+                                    del grounding.fields[fname]
 
                     else:
                         # Standard single-pass extraction (no grounding)

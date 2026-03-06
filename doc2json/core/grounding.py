@@ -247,9 +247,20 @@ def build_grounding_from_extracted(
     evidences: dict[str, list[str]] = {}
 
     for field_name, value in data.items():
-        quotes = _extract_quotes_from_value(value, mode)
-        if quotes:
-            evidences[field_name] = quotes[:MAX_EVIDENCES_PER_FIELD]
+        if isinstance(value, str):
+            quote = value[:200].strip()
+            if quote:
+                evidences[field_name] = [quote]
+        elif isinstance(value, list):
+            # For lists of dicts (nested models), create per-item entries
+            for i, item in enumerate(value[:MAX_EVIDENCES_PER_FIELD]):
+                if isinstance(item, dict):
+                    for k, v in item.items():
+                        if isinstance(v, str) and len(v) > 10:
+                            quote = v[:200].strip()
+                            evidences[f"{field_name}.{i}.{k}"] = [quote]
+                elif isinstance(item, str) and len(item) > 5:
+                    evidences[f"{field_name}.{i}"] = [item[:200].strip()]
 
     aligned = align_evidences(evidences, source_text)
     fields = {}
@@ -260,31 +271,3 @@ def build_grounding_from_extracted(
             fields[field_name] = FieldGrounding(evidences=successful)
 
     return Grounding(mode=mode, fields=fields)
-
-
-def _extract_quotes_from_value(value: Any, mode: str) -> list[str]:
-    """Extract searchable quote strings from a field value.
-
-    For strings: use the value directly (truncated to 200 chars).
-    For lists of dicts (nested models): use string values from each item.
-    For other types: skip.
-    """
-    if isinstance(value, str):
-        # Use first 200 chars as the search quote
-        quote = value[:200].strip()
-        return [quote] if quote else []
-
-    if isinstance(value, list):
-        quotes = []
-        for item in value:
-            if isinstance(item, dict):
-                # Pull first string field as representative quote
-                for v in item.values():
-                    if isinstance(v, str) and len(v) > 10:
-                        quotes.append(v[:200].strip())
-                        break
-            elif isinstance(item, str) and len(item) > 5:
-                quotes.append(item[:200].strip())
-        return quotes
-
-    return []
