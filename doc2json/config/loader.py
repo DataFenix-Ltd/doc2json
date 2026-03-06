@@ -60,6 +60,7 @@ class SchemaConfig:
     assess: bool = False  # Whether to run quality assessment
     large_doc_strategy: LargeDocStrategy = LargeDocStrategy.TRUNCATE
     max_chars: int = MAX_CHARS_DEFAULT  # Character limit for extraction
+    grounding: str = "off"  # off | basic | full
     source: Optional[SourceConfig] = None  # Override global source
     destination: Optional[DestinationConfig] = None  # Override global destination
 
@@ -313,6 +314,14 @@ def _parse_schemas(data: dict) -> list[SchemaConfig]:
                         f"Valid options: {valid}"
                     )
 
+                # Parse grounding mode
+                grounding_str = item.get("grounding", "off")
+                if grounding_str not in ("off", "basic", "full"):
+                    raise ConfigError(
+                        f"Invalid grounding '{grounding_str}' in schemas[{i}]. "
+                        f"Valid options: off, basic, full"
+                    )
+
                 # Parse per-schema source/destination overrides
                 source_override = _parse_connector_config(item.get("source"))
                 dest_override = _parse_connector_config(item.get("destination"))
@@ -322,6 +331,7 @@ def _parse_schemas(data: dict) -> list[SchemaConfig]:
                     assess=item.get("assess", False),
                     large_doc_strategy=strategy,
                     max_chars=item.get("max_chars", MAX_CHARS_DEFAULT),
+                    grounding=grounding_str,
                     source=source_override,
                     destination=dest_override,
                 ))

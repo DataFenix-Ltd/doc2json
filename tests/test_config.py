@@ -343,3 +343,33 @@ llm:
     def test_chunk_strategy_enum_value(self):
         from doc2json.config.loader import LargeDocStrategy
         assert LargeDocStrategy.CHUNK == "chunk"
+
+
+class TestGroundingConfig:
+    def test_grounding_default_off(self, tmp_path):
+        """Grounding defaults to 'off'."""
+        config_file = tmp_path / "doc2json.yml"
+        config_file.write_text("schemas:\n  - test\nllm:\n  provider: anthropic\n")
+        config = load_config(str(config_file))
+        assert config.schemas[0].grounding == "off"
+
+    def test_grounding_basic(self, tmp_path):
+        """Grounding can be set to 'basic'."""
+        config_file = tmp_path / "doc2json.yml"
+        config_file.write_text("schemas:\n  - name: test\n    grounding: basic\nllm:\n  provider: anthropic\n")
+        config = load_config(str(config_file))
+        assert config.schemas[0].grounding == "basic"
+
+    def test_grounding_full(self, tmp_path):
+        """Grounding can be set to 'full'."""
+        config_file = tmp_path / "doc2json.yml"
+        config_file.write_text("schemas:\n  - name: test\n    grounding: full\nllm:\n  provider: anthropic\n")
+        config = load_config(str(config_file))
+        assert config.schemas[0].grounding == "full"
+
+    def test_grounding_invalid(self, tmp_path):
+        """Invalid grounding value raises ConfigError."""
+        config_file = tmp_path / "doc2json.yml"
+        config_file.write_text("schemas:\n  - name: test\n    grounding: extreme\nllm:\n  provider: anthropic\n")
+        with pytest.raises(ConfigError, match="Invalid grounding"):
+            load_config(str(config_file))
