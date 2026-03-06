@@ -42,20 +42,25 @@ class Assessment(BaseModel):
     )
 
 
+class Evidence(BaseModel):
+    """A verbatim quote from the source text supporting an extracted value."""
+    quote: str = Field(description="Verbatim text from the source document")
+    char_start: Optional[int] = Field(default=None, description="Start offset in source (filled by alignment)")
+    char_end: Optional[int] = Field(default=None, description="End offset in source (filled by alignment)")
+    alignment: str = Field(default="none", description="Alignment status: exact, fuzzy, failed, none")
+
+
 class FieldGrounding(BaseModel):
-    """Source location for a single field's extracted value."""
-    chunks: list[int] = Field(description="Which chunk(s) contributed this field")
-    char_start: int = Field(description="Start offset in original document")
-    char_end: int = Field(description="End offset in original document")
+    """Source evidence for a single field's extracted value."""
+    evidences: list[Evidence] = Field(description="Source evidence quotes (1 for basic, up to 5 for full)")
 
 
 class Grounding(BaseModel):
-    """Source grounding metadata for a chunked extraction."""
-    chunks_used: int = Field(description="Total number of chunks")
-    total_chars: int = Field(description="Total characters in original document")
+    """Source grounding metadata for an extraction."""
+    mode: str = Field(description="Grounding mode: basic or full")
     fields: dict[str, FieldGrounding] = Field(
         default_factory=dict,
-        description="Per-field source location mapping"
+        description="Per-field evidence mapping"
     )
 
 
@@ -119,13 +124,18 @@ class ExtractionResult(BaseModel):
         # Add grounding if present
         if self.grounding:
             result["_grounding"] = {
-                "chunks_used": self.grounding.chunks_used,
-                "total_chars": self.grounding.total_chars,
+                "mode": self.grounding.mode,
                 "fields": {
                     name: {
-                        "chunks": fg.chunks,
-                        "char_start": fg.char_start,
-                        "char_end": fg.char_end,
+                        "evidences": [
+                            {
+                                "quote": e.quote,
+                                "char_start": e.char_start,
+                                "char_end": e.char_end,
+                                "alignment": e.alignment,
+                            }
+                            for e in fg.evidences
+                        ],
                     }
                     for name, fg in self.grounding.fields.items()
                 },

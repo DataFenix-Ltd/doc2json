@@ -194,32 +194,66 @@ class TestExtractionResult:
 
 
 class TestGrounding:
-    def test_grounding_in_output_dict(self):
-        from doc2json.models.result import ExtractionResult, FieldGrounding, Grounding
+    def test_evidence_defaults(self):
+        from doc2json.models.result import Evidence
+        e = Evidence(quote="some text")
+        assert e.quote == "some text"
+        assert e.char_start is None
+        assert e.char_end is None
+        assert e.alignment == "none"
 
-        grounding = Grounding(
-            chunks_used=2,
-            total_chars=10000,
+    def test_evidence_with_alignment(self):
+        from doc2json.models.result import Evidence
+        e = Evidence(quote="hello", char_start=10, char_end=15, alignment="exact")
+        assert e.char_start == 10
+        assert e.alignment == "exact"
+
+    def test_field_grounding(self):
+        from doc2json.models.result import FieldGrounding, Evidence
+        fg = FieldGrounding(evidences=[
+            Evidence(quote="a", char_start=0, char_end=1, alignment="exact"),
+            Evidence(quote="b", char_start=10, char_end=11, alignment="fuzzy"),
+        ])
+        assert len(fg.evidences) == 2
+
+    def test_grounding_model(self):
+        from doc2json.models.result import Grounding, FieldGrounding, Evidence
+        g = Grounding(
+            mode="basic",
             fields={
-                "title": FieldGrounding(chunks=[0], char_start=0, char_end=5000),
-                "items": FieldGrounding(chunks=[0, 1], char_start=0, char_end=10000),
+                "title": FieldGrounding(evidences=[
+                    Evidence(quote="hello", char_start=0, char_end=5, alignment="exact")
+                ]),
+            },
+        )
+        assert g.mode == "basic"
+        assert len(g.fields["title"].evidences) == 1
+
+    def test_grounding_in_output_dict(self):
+        from doc2json.models.result import ExtractionResult, Grounding, FieldGrounding, Evidence
+        grounding = Grounding(
+            mode="basic",
+            fields={
+                "title": FieldGrounding(evidences=[
+                    Evidence(quote="hello world", char_start=0, char_end=11, alignment="exact")
+                ]),
             },
         )
         result = ExtractionResult(
             source_file="test.pdf",
             schema_name="test",
             schema_version="1",
-            data={"title": "Hello", "items": ["a", "b"]},
+            data={"title": "Hello"},
             grounding=grounding,
         )
         output = result.to_output_dict()
         assert "_grounding" in output
-        assert output["_grounding"]["chunks_used"] == 2
-        assert output["_grounding"]["fields"]["title"]["chunks"] == [0]
+        assert output["_grounding"]["mode"] == "basic"
+        assert output["_grounding"]["fields"]["title"]["evidences"][0]["quote"] == "hello world"
+        assert output["_grounding"]["fields"]["title"]["evidences"][0]["alignment"] == "exact"
 
     def test_no_grounding_omitted(self):
         from doc2json.models.result import ExtractionResult
-
         result = ExtractionResult(
             source_file="test.pdf",
             schema_name="test",
