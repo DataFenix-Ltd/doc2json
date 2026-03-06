@@ -336,3 +336,22 @@ class TestExtractionEngineRetry:
         assert engine._is_retryable_error(Exception("authentication failed")) is False
         assert engine._is_retryable_error(Exception("invalid request")) is False
         assert engine._is_retryable_error(ValueError("bad input")) is False
+
+
+class TestExtractionPrompt:
+    def test_base_prompt_includes_explicit_instruction(self):
+        from doc2json.core.extraction import _build_extraction_prompt
+        prompt = _build_extraction_prompt("some document text", grounding=False)
+        assert "explicitly stated" in prompt
+        assert "null" in prompt
+
+    def test_grounding_prompt_includes_evidence_instruction(self):
+        from doc2json.core.extraction import _build_extraction_prompt
+        prompt = _build_extraction_prompt("some document text", grounding=True)
+        assert "verbatim" in prompt.lower()
+        assert "200 characters" in prompt
+
+    def test_prompt_includes_document_text(self):
+        from doc2json.core.extraction import _build_extraction_prompt
+        prompt = _build_extraction_prompt("my special text here", grounding=False)
+        assert "my special text here" in prompt

@@ -147,6 +147,11 @@ def extract(schema, dry_run):
                     f"  cp your_docs/* {sources_path}/"
                 )
 
+        if schema:
+            sc = config.get_schema(schema)
+            if sc and sc.grounding == "full":
+                click.echo("Warning: Full grounding enabled — this increases token usage significantly.")
+
         engine = SchemaTool(config)
         if dry_run:
             engine.dry_run(schema_name=schema)

@@ -144,6 +144,24 @@ def get_schema_version(schema_name: str, schemas_dir: str = "schemas") -> str:
     return getattr(module, "__version__", "unknown")
 
 
+def _build_extraction_prompt(text: str, grounding: bool = False) -> str:
+    """Build the extraction prompt with optional grounding instructions."""
+    prompt = (
+        "Extract structured data from the following document according to the schema provided.\n"
+        "Only include information that is explicitly stated in the document.\n"
+        "If a field cannot be determined from the text, use null.\n"
+    )
+
+    if grounding:
+        prompt += (
+            "\nFor each _evidence field, copy a verbatim quote from the document that supports your extracted value.\n"
+            "Keep quotes under 200 characters. Do not paraphrase — use the exact text from the document.\n"
+        )
+
+    prompt += f"\nDocument:\n{text}"
+    return prompt
+
+
 class ExtractionEngine:
     """Engine for extracting structured data from documents using LLMs."""
 
@@ -498,27 +516,18 @@ class ExtractionEngine:
         client = self._get_client()
 
         def _do_extract():
+            prompt = _build_extraction_prompt(text, grounding=False)
             if self.provider == "anthropic":
                 return client.messages.create_with_completion(
                     model=self.model,
                     max_tokens=4096,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": f"Extract the following information from this document:\n\n{text}",
-                        }
-                    ],
+                    messages=[{"role": "user", "content": prompt}],
                     response_model=schema,
                 )
             else:  # openai, gemini, ollama
                 return client.chat.completions.create_with_completion(
                     model=self.model,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": f"Extract the following information from this document:\n\n{text}",
-                        }
-                    ],
+                    messages=[{"role": "user", "content": prompt}],
                     response_model=schema,
                 )
 
@@ -531,6 +540,52 @@ class ExtractionEngine:
             return ExtractionResponse(data=data, tokens=tokens)
 
         # Fallback if not a tuple (shouldn't happen)
+        return ExtractionResponse(data=result, tokens=None)
+
+    def extract_grounded(
+        self, text: str, schema: Type[BaseModel], mode: str = "basic"
+    ) -> ExtractionResponse:
+        """Extract structured data with evidence grounding.
+
+        Wraps the schema with evidence fields, extracts, then returns
+        the grounded wrapper instance.
+
+        Args:
+            text: The document text to extract from
+            schema: Pydantic model class defining the extraction schema
+            mode: "basic" or "full"
+
+        Returns:
+            ExtractionResponse where data is the grounded wrapper instance
+        """
+        from doc2json.core.grounding import build_grounded_schema
+
+        grounded_schema = build_grounded_schema(schema, mode=mode)
+        client = self._get_client()
+
+        def _do_extract():
+            prompt = _build_extraction_prompt(text, grounding=True)
+            if self.provider == "anthropic":
+                return client.messages.create_with_completion(
+                    model=self.model,
+                    max_tokens=4096,
+                    messages=[{"role": "user", "content": prompt}],
+                    response_model=grounded_schema,
+                )
+            else:
+                return client.chat.completions.create_with_completion(
+                    model=self.model,
+                    messages=[{"role": "user", "content": prompt}],
+                    response_model=grounded_schema,
+                )
+
+        result = self._call_with_retry(_do_extract)
+
+        if isinstance(result, tuple) and len(result) == 2:
+            data, completion = result
+            tokens = _extract_token_usage(completion)
+            return ExtractionResponse(data=data, tokens=tokens)
+
         return ExtractionResponse(data=result, tokens=None)
 
     def merge_extractions(

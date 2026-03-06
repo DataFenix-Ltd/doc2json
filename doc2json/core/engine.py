@@ -147,14 +147,11 @@ class SchemaTool:
                     grounding = None
                     if chunks:
                         # Chunked extraction: extract each chunk, then merge
-                        from doc2json.models.result import Grounding, FieldGrounding
-
                         partials = []
                         chunk_tokens = TokenUsage(input_tokens=0, output_tokens=0)
                         context_tail = ""
 
                         for chunk in chunks:
-                            # Build prompt with cross-chunk context
                             if context_tail:
                                 chunk_prompt = (
                                     "[Previous context — do not extract from this section]\n"
@@ -175,10 +172,8 @@ class SchemaTool:
                                     output_tokens=chunk_tokens.output_tokens + chunk_response.tokens.output_tokens,
                                 )
 
-                            # Keep tail of this chunk as context for next
                             context_tail = chunk.text[-500:] if len(chunk.text) > 500 else chunk.text
 
-                        # Merge partial extractions
                         merge_response = engine.merge_extractions(partials, schema_class)
                         extracted = merge_response.data
                         if merge_response.tokens:
@@ -188,30 +183,25 @@ class SchemaTool:
                             )
                         extract_tokens = chunk_tokens
 
-                        # Build grounding: track which chunks had non-empty fields
-                        field_sources = {}
-                        for field_name in schema_class.model_fields:
-                            contributing_chunks = []
-                            for i, partial in enumerate(partials):
-                                val = getattr(partial, field_name, None)
-                                if val is not None and val != "" and val != [] and val != {}:
-                                    contributing_chunks.append(i)
-                            if contributing_chunks:
-                                first_chunk = chunks[contributing_chunks[0]]
-                                last_chunk = chunks[contributing_chunks[-1]]
-                                field_sources[field_name] = FieldGrounding(
-                                    chunks=contributing_chunks,
-                                    char_start=first_chunk.char_start,
-                                    char_end=last_chunk.char_end,
-                                )
+                    elif schema_config.grounding != "off":
+                        # Grounded single-pass extraction
+                        from doc2json.core.grounding import extract_evidences, build_grounding
 
-                        grounding = Grounding(
-                            chunks_used=len(chunks),
-                            total_chars=doc_info.char_count,
-                            fields=field_sources,
+                        grounded_response = engine.extract_grounded(
+                            text, schema_class, mode=schema_config.grounding
                         )
+                        clean_data, evidences = extract_evidences(
+                            grounded_response.data, mode=schema_config.grounding
+                        )
+                        grounding = build_grounding(
+                            evidences, text, mode=schema_config.grounding
+                        )
+
+                        extracted = schema_class(**clean_data)
+                        extract_tokens = grounded_response.tokens
+
                     else:
-                        # Standard single-pass extraction
+                        # Standard single-pass extraction (no grounding)
                         extract_response = engine.extract_with_metadata(text, schema_class)
                         extracted = extract_response.data
                         extract_tokens = extract_response.tokens
