@@ -114,6 +114,9 @@ def generate_review_html(
     .badge-gray {{ background: #f1f5f9; color: #475569; }}
     .review-notes {{ font-size: 0.8rem; color: #64748b; margin-top: 0.5rem; font-style: italic; }}
     .color-dot {{ display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }}
+    .evidence-quote {{ font-size: 0.75rem; color: #64748b; margin-top: 0.25rem; font-style: italic; }}
+    .evidence-failed {{ color: #dc2626; }}
+    .evidence-pos {{ font-size: 0.65rem; color: #94a3b8; }}
 </style>
 </head>
 <body>
@@ -130,7 +133,7 @@ def generate_review_html(
 def _highlight_source(
     text: str, grounding: dict | None, data_fields: dict
 ) -> str:
-    """Apply color highlights to source text based on grounding data."""
+    """Apply color highlights to source text based on evidence grounding data."""
     if not grounding or not text:
         return html.escape(text)
 
@@ -138,16 +141,24 @@ def _highlight_source(
     if not fields_info:
         return html.escape(text)
 
+    # Collect all evidence spans with their field info
     intervals = []
     field_names = sorted(fields_info.keys())
     for idx, field_name in enumerate(field_names):
         info = fields_info[field_name]
-        intervals.append((
-            info["char_start"],
-            info["char_end"],
-            field_name,
-            idx % len(FIELD_COLORS),
-        ))
+        for evidence in info.get("evidences", []):
+            char_start = evidence.get("char_start")
+            char_end = evidence.get("char_end")
+            if char_start is not None and char_end is not None:
+                intervals.append((
+                    char_start,
+                    char_end,
+                    field_name,
+                    idx % len(FIELD_COLORS),
+                ))
+
+    if not intervals:
+        return html.escape(text)
 
     intervals.sort(key=lambda x: x[0])
 
@@ -188,16 +199,32 @@ def _render_fields(data_fields: dict, grounding: dict | None) -> str:
         source_html = ""
         if name in fields_info:
             info = fields_info[name]
-            chunks = info.get("chunks", [])
+            evidences = info.get("evidences", [])
             color_idx = field_names.index(name) if name in field_names else 0
             color = FIELD_COLORS[color_idx % len(FIELD_COLORS)]
-            source_html = (
-                f'<div class="field-source">'
-                f'<span class="color-dot" style="background:{color}"></span>'
-                f'Chunk(s) {", ".join(str(c) for c in chunks)} '
-                f'(chars {info["char_start"]:,}\u2013{info["char_end"]:,})'
-                f'</div>'
-            )
+
+            evidence_parts = []
+            for e in evidences:
+                quote = html.escape(e.get("quote", ""))
+                alignment = e.get("alignment", "none")
+                if alignment == "failed":
+                    evidence_parts.append(
+                        f'<div class="evidence-quote evidence-failed">'
+                        f'&ldquo;{quote}&rdquo; <em>(could not locate in source)</em></div>'
+                    )
+                else:
+                    char_start = e.get("char_start", 0)
+                    char_end = e.get("char_end", 0)
+                    evidence_parts.append(
+                        f'<div class="evidence-quote">'
+                        f'<span class="color-dot" style="background:{color}"></span>'
+                        f'&ldquo;{quote}&rdquo; '
+                        f'<span class="evidence-pos">(chars {char_start:,}\u2013{char_end:,}, {alignment})</span>'
+                        f'</div>'
+                    )
+
+            if evidence_parts:
+                source_html = f'<div class="field-source">{"".join(evidence_parts)}</div>'
 
         rows.append(
             f'<div class="field-row">'
