@@ -42,6 +42,17 @@ class Schema(BaseModel):
     # author: Optional[str] = Field(default=None, description="Author or sender name")
 '''
 
+def _default_model(provider: str) -> str:
+    """Return a sensible default model for a provider."""
+    return {
+        "anthropic": "claude-sonnet-4-20250514",
+        "openai": "gpt-4o-mini",
+        "gemini": "gemini-2.0-flash",
+        "ollama": "llama3.1",
+        "lmstudio": "qwen2.5-7b-instruct",
+    }.get(provider, "gpt-4o-mini")
+
+
 @click.group()
 @click.version_option(version="0.1.0", prog_name="doc2json")
 def cli():
@@ -59,18 +70,17 @@ def init():
     ensure_directory("schemas")
 
     # Interactive configuration
-    provider = click.prompt("\nSelect default LLM provider", type=click.Choice(["anthropic", "openai", "gemini", "ollama"]), default="openai")
+    provider = click.prompt("\nSelect default LLM provider", type=click.Choice(["anthropic", "openai", "gemini", "ollama", "lmstudio"]), default="openai")
     api_key = ""
-    if provider != "ollama":
+    if provider not in ("ollama", "lmstudio"):
         api_key = click.prompt(f"Enter your {provider.upper()}_API_KEY (optional, press Enter to skip)", default="", show_default=False)
 
     config_content = DEFAULT_CONFIG
-    if provider != "openai" or api_key:
-        # Simple string replacement for default config
-        config_content = config_content.replace("provider: openai", f"provider: {provider}")
-        if api_key:
-            # This is a bit hacky but works for the default template
-            config_content = config_content.replace("${GROQ_API_KEY}", api_key) if provider == "openai" else config_content.replace("api_key: ${GROQ_API_KEY}", f"api_key: {api_key}")
+    # Replace default provider/model in template
+    config_content = config_content.replace("provider: anthropic", f"provider: {provider}")
+    config_content = config_content.replace("model: claude-sonnet-4-20250514", f"model: {_default_model(provider)}")
+    if api_key:
+        config_content = config_content.rstrip() + f"\n    api_key: {api_key}\n"
 
     # Create config file
     if create_file_if_missing("doc2json.yml", config_content):
@@ -86,7 +96,7 @@ def init():
 
     click.echo("\n✨ Project initialized successfully!")
     click.echo("\nNext steps:")
-    if not api_key and provider != "ollama":
+    if not api_key and provider not in ("ollama", "lmstudio"):
         click.echo(f"  1. Set your API key in doc2json.yml or export {provider.upper()}_API_KEY")
     else:
         click.echo("  1. Check your configuration in doc2json.yml")
@@ -424,6 +434,7 @@ def define(name, sample):
     from doc2json.core.archetypes import ARCHETYPES
     from doc2json.core.parsers import parse_document
     from doc2json.core.utils.fs import ensure_directory
+    from doc2json.config.writer import update_config_schema
 
     try:
         config = load_config()
@@ -431,7 +442,7 @@ def define(name, sample):
 
         click.echo(f"\n--- Designing schema for '{name}' ---")
 
-        # 1. Start with Archetype
+        # 1. Archetype
         archetype = None
         available_archetypes = list(ARCHETYPES.keys())
         click.echo(f"\n[1/5] Select a document archetype to guide design:")
@@ -441,26 +452,32 @@ def define(name, sample):
         click.echo(f"  {len(available_archetypes) + 1}. Other (start from scratch)")
 
         choice = click.prompt("\nSelect an archetype", type=int, default=len(available_archetypes) + 1)
-        
+
         doc_type = ""
         if 0 < choice <= len(available_archetypes):
             archetype = available_archetypes[choice - 1]
             doc_type = archetype
             click.echo(f"Using archetype: {archetype}")
         else:
-            # 2. Ask for document type ONLY if "Other" is selected
-            doc_type = click.prompt("\n[2/5] What type of document is this? (e.g. Purchase Order, Legal Waiver)")
+            doc_type = click.prompt("\nWhat type of document is this? (e.g. Purchase Order, Legal Waiver)")
 
-        # 3. Ask for specificity
-        click.echo(f"\n[3/5] Add specificity:")
+        # 2. Specificity
+        click.echo(f"\n[2/5] Add specificity:")
         specificity = click.prompt("Any specific domain, industry, or country context? (e.g. UK law, Real Estate, Healthcare)", default="General", show_default=True)
 
-        # 4. Ask for description
-        click.echo(f"\n[4/5] Describe requirements:")
+        # 3. Description
+        click.echo(f"\n[3/5] Describe requirements:")
         description = click.prompt("Briefly describe what information you want to extract")
         full_description = f"{description}. Context: {specificity}"
 
-        # 5. Handle sample document
+        # 4. Large document strategy
+        click.echo(f"\n[4/5] How should large documents be handled?")
+        click.echo("  1. truncate - Cut to size limit (fastest, may miss data)")
+        click.echo("  2. chunk    - Split and extract each part, then merge (thorough)")
+        click.echo("  3. fail     - Stop if document exceeds limit")
+        strategy = click.prompt("Strategy", type=click.Choice(["truncate", "chunk", "fail"]), default="truncate")
+
+        # 5. Sample document
         sample_text = ""
         if sample:
             click.echo(f"\n[5/5] Parsing sample document: {sample}...")
@@ -469,7 +486,7 @@ def define(name, sample):
         else:
             click.echo(f"\n[5/5] No sample document provided. Proceeding with description only.")
 
-        # 6. Generate schema
+        # Generate schema
         click.echo("\n--- Generating Pydantic schema via LLM ---")
         click.echo("This may take a moment...")
         schema_code = design_initial_schema(
@@ -484,67 +501,39 @@ def define(name, sample):
         )
 
         if not schema_code:
-            click.echo("❌ Failed to generate schema code.")
+            click.echo("Failed to generate schema code.", err=True)
             return
 
-        # 7. Preview and Save
-        click.echo("\n--- Generated Schema Preview ---")
-        click.echo("--------------------------------")
+        # Preview
+        click.echo("\n--- Generated Schema ---")
         click.echo(schema_code)
-        click.echo("--------------------------------")
-        
-        ensure_directory("schemas")
-        schema_path = Path(f"schemas/{name}.py")
-        
-        if not click.confirm(f"\nSave this schema to {schema_path}?"):
-            click.echo("Aborted. Schema not saved.")
-            return
+        click.echo("------------------------")
 
+        schema_path = Path(f"schemas/{name}.py")
         if schema_path.exists():
-            if not click.confirm(f"File {schema_path} already exists. Overwrite?"):
+            if not click.confirm(f"\n{schema_path} already exists. Overwrite?"):
                 click.echo("Aborted.")
                 return
+        elif not click.confirm(f"\nSave?", default=True):
+            click.echo("Aborted.")
+            return
 
+        # Create everything
+        ensure_directory("schemas")
         schema_path.write_text(schema_code)
-        click.echo(f"✅ Wrote schema to: {schema_path}")
 
-        # 8. Initialize sources directory
         sources_path = Path(f"sources/{name}")
-        if not sources_path.exists():
-            if click.confirm(f"\nCreate sources directory {sources_path}?"):
-                ensure_directory(str(sources_path))
-                click.echo(f"Created {sources_path}")
+        ensure_directory(str(sources_path))
 
-        # 9. Add to config if not present
-        if not config.get_schema(name):
-            if click.confirm(f"\nAdd '{name}' to your doc2json.yml automatically?"):
-                # Simple YAML injection
-                with open("doc2json.yml", "r") as f:
-                    lines = f.readlines()
-                
-                # Find the schemas: line
-                new_lines = []
-                found_schemas = False
-                for line in lines:
-                    new_lines.append(line)
-                    if line.strip().startswith("schemas:"):
-                        found_schemas = True
-                        new_lines.append(f"  - name: {name}\n")
-                
-                if found_schemas:
-                    with open("doc2json.yml", "w") as f:
-                        f.writelines(new_lines)
-                    click.echo(f"✅ Added '{name}' to doc2json.yml")
-                else:
-                    click.echo("\nCould not find 'schemas:' section in doc2json.yml. Please add manually:")
-                    click.echo(f"schemas:\n  - name: {name}")
-        
-        click.echo("\n✨ Done! Ready for your first extraction.")
-        click.echo("\nNext steps:")
-        click.echo(f"  1. Edit your schema (if needed):  {schema_path}")
-        click.echo(f"  2. Add documents to:             {sources_path}/")
-        click.echo(f"  3. Run a dry-run test:           doc2json extract --schema {name} --dry-run")
-        click.echo(f"  4. Start real extraction:        doc2json extract --schema {name}")
+        update_config_schema(name, large_doc_strategy=strategy)
+
+        # Summary
+        click.echo(f"\nCreated:")
+        click.echo(f"  schemas/{name}.py")
+        click.echo(f"  sources/{name}/          (add your documents here)")
+        click.echo(f"  Updated doc2json.yml")
+        click.echo(f"\nNext: Add documents to sources/{name}/ then run:")
+        click.echo(f"  doc2json extract --schema {name}")
 
     except Exception as e:
         click.echo(f"Error: {e}", err=True)
