@@ -1,11 +1,17 @@
 """Dynamic schema wrapping for LLM-sourced evidence grounding."""
 
+import difflib
 from typing import Any, Type, get_args, get_origin
 from pydantic import BaseModel, Field, create_model
+
+from doc2json.models.result import Evidence, FieldGrounding
 
 
 # Maximum evidence quotes per field in full mode
 MAX_EVIDENCES_PER_FIELD = 5
+
+# Minimum similarity ratio for fuzzy matching
+FUZZY_THRESHOLD = 0.6
 
 EVIDENCE_DESCRIPTION = "Verbatim quote from the source text (under 200 chars). Copy exactly, do not paraphrase."
 
@@ -110,3 +116,108 @@ def _is_list_of_basemodel(annotation: Any) -> bool:
 def _get_list_inner_model(annotation: Any) -> Type[BaseModel]:
     """Get the BaseModel type from list[SomeBaseModel]."""
     return get_args(annotation)[0]
+
+
+def align_evidences(
+    evidences: dict[str, list[str]],
+    source_text: str,
+) -> dict[str, list[Evidence]]:
+    """Align evidence quotes to character positions in the source text.
+
+    For each evidence quote:
+    1. Try exact substring match (fast path)
+    2. Fall back to fuzzy matching with difflib.SequenceMatcher
+    3. If below threshold, mark as "failed"
+
+    Args:
+        evidences: Mapping of field_name -> list of quote strings
+        source_text: The original document text
+
+    Returns:
+        Mapping of field_name -> list of Evidence with alignment info
+    """
+    result = {}
+
+    for field_name, quotes in evidences.items():
+        aligned = []
+        for quote in quotes:
+            if not quote:
+                continue
+            evidence = _align_single(quote, source_text)
+            aligned.append(evidence)
+        result[field_name] = aligned
+
+    return result
+
+
+def _align_single(quote: str, source_text: str) -> Evidence:
+    """Align a single quote to the source text."""
+    # Try exact match first
+    idx = source_text.find(quote)
+    if idx >= 0:
+        return Evidence(
+            quote=quote,
+            char_start=idx,
+            char_end=idx + len(quote),
+            alignment="exact",
+        )
+
+    # Fuzzy match: slide a window over source text
+    quote_len = len(quote)
+    if quote_len == 0 or len(source_text) == 0:
+        return Evidence(quote=quote, alignment="failed")
+
+    best_ratio = 0.0
+    best_start = 0
+    best_end = 0
+
+    # Use a window slightly larger than the quote to allow for length differences
+    window_min = max(1, int(quote_len * 0.7))
+    window_max = min(len(source_text), int(quote_len * 1.5))
+    step = max(1, quote_len // 10)  # Step size for sliding window
+
+    for window_size in (quote_len, window_min, window_max):
+        for start in range(0, len(source_text) - window_size + 1, step):
+            end = start + window_size
+            candidate = source_text[start:end]
+            ratio = difflib.SequenceMatcher(None, quote, candidate).ratio()
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best_start = start
+                best_end = end
+
+    if best_ratio >= FUZZY_THRESHOLD:
+        return Evidence(
+            quote=quote,
+            char_start=best_start,
+            char_end=best_end,
+            alignment="fuzzy",
+        )
+
+    return Evidence(quote=quote, alignment="failed")
+
+
+def build_grounding(
+    evidences: dict[str, list[str]],
+    source_text: str,
+    mode: str,
+) -> "Grounding":
+    """Build a complete Grounding object from raw evidences and source text.
+
+    Args:
+        evidences: Mapping of field_name -> list of quote strings
+        source_text: The original document text
+        mode: "basic" or "full"
+
+    Returns:
+        Grounding model instance
+    """
+    from doc2json.models.result import Grounding
+
+    aligned = align_evidences(evidences, source_text)
+    fields = {}
+    for field_name, evidence_list in aligned.items():
+        if evidence_list:
+            fields[field_name] = FieldGrounding(evidences=evidence_list)
+
+    return Grounding(mode=mode, fields=fields)

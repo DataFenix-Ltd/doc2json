@@ -118,3 +118,78 @@ class TestExtractEvidences:
         assert clean_data["subtopics"][0] == {"title": "History", "content": "text"}
         assert evidences["subtopics.0.title"] == ["History of ML"]
         assert evidences["subtopics.0.content"] == ["some text"]
+
+
+class TestAlignEvidences:
+    """Tests for aligning evidence quotes to source text positions."""
+
+    def test_exact_match(self):
+        from doc2json.core.grounding import align_evidences
+        source = "Machine learning is a field of study in artificial intelligence."
+        evidences = {"title": ["Machine learning is a field"]}
+        result = align_evidences(evidences, source)
+        assert len(result["title"]) == 1
+        e = result["title"][0]
+        assert e.alignment == "exact"
+        assert e.char_start == 0
+        assert e.char_end == 27
+        assert source[e.char_start:e.char_end] == "Machine learning is a field"
+
+    def test_fuzzy_match(self):
+        from doc2json.core.grounding import align_evidences
+        source = "Machine learning is a field of study in artificial intelligence."
+        # Slightly different from source (extra comma)
+        evidences = {"title": ["Machine learning, is a field"]}
+        result = align_evidences(evidences, source)
+        e = result["title"][0]
+        assert e.alignment == "fuzzy"
+        assert e.char_start is not None
+
+    def test_no_match(self):
+        from doc2json.core.grounding import align_evidences
+        source = "Machine learning is a field of study."
+        evidences = {"title": ["Quantum computing and physics"]}
+        result = align_evidences(evidences, source)
+        e = result["title"][0]
+        assert e.alignment == "failed"
+        assert e.char_start is None
+
+    def test_multiple_evidences(self):
+        from doc2json.core.grounding import align_evidences
+        source = "Alpha is first. Beta is second. Gamma is third."
+        evidences = {
+            "items": ["Alpha is first", "Beta is second"],
+        }
+        result = align_evidences(evidences, source)
+        assert len(result["items"]) == 2
+        assert result["items"][0].char_start == 0
+        assert result["items"][1].char_start == 16
+
+    def test_empty_quote(self):
+        from doc2json.core.grounding import align_evidences
+        source = "Some text"
+        evidences = {"title": []}
+        result = align_evidences(evidences, source)
+        assert result["title"] == []
+
+
+class TestBuildGrounding:
+    """Tests for building complete Grounding objects."""
+
+    def test_build_basic_grounding(self):
+        from doc2json.core.grounding import build_grounding
+        source = "Hello world. Goodbye world."
+        evidences = {"title": ["Hello world"], "farewell": ["Goodbye world"]}
+        grounding = build_grounding(evidences, source, mode="basic")
+        assert grounding.mode == "basic"
+        assert "title" in grounding.fields
+        assert grounding.fields["title"].evidences[0].alignment == "exact"
+        assert "farewell" in grounding.fields
+
+    def test_build_skips_empty_fields(self):
+        from doc2json.core.grounding import build_grounding
+        source = "Hello world."
+        evidences = {"title": ["Hello world"], "empty": []}
+        grounding = build_grounding(evidences, source, mode="basic")
+        assert "title" in grounding.fields
+        assert "empty" not in grounding.fields
