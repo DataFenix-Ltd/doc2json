@@ -1,14 +1,94 @@
 """Generate suggested schema updates based on extraction feedback."""
 
 import json
-from collections import Counter
-from pathlib import Path
 from typing import Type, Any
 
-from pydantic import BaseModel
+import instructor
+from pydantic import BaseModel, Field
 
 from doc2json.core.extraction import load_schema, ExtractionEngine
 from doc2json.core.archetypes import ARCHETYPES, get_archetype_prompt
+
+
+class GeneratedCode(BaseModel):
+    """Response model for LLM-generated Python code."""
+    code: str = Field(description="Complete Python file content. Must be valid Python code, not markdown or JSON.")
+
+
+_DEFAULT_BASE_URLS = {
+    "ollama": "http://localhost:11434/v1",
+    "lmstudio": "http://localhost:1234/v1",
+}
+
+_DEFAULT_API_KEYS = {
+    "ollama": "ollama",
+    "lmstudio": "lm-studio",
+}
+
+
+def _get_instructor_client(provider: str, model: str, api_key: str = None, base_url: str = None):
+    """Create an instructor-wrapped client for the given provider."""
+    if provider == "anthropic":
+        from anthropic import Anthropic
+        return instructor.from_anthropic(
+            Anthropic(api_key=api_key, base_url=base_url)
+        )
+
+    elif provider == "openai":
+        from openai import OpenAI
+        return instructor.from_openai(
+            OpenAI(api_key=api_key, base_url=base_url)
+        )
+
+    elif provider == "gemini":
+        import google.generativeai as genai
+        if api_key:
+            genai.configure(api_key=api_key)
+        return instructor.from_gemini(
+            genai.GenerativeModel(model_name=model)
+        )
+
+    elif provider in ("ollama", "lmstudio"):
+        from openai import OpenAI
+        base_url = base_url or _DEFAULT_BASE_URLS[provider]
+        api_key = api_key or _DEFAULT_API_KEYS[provider]
+        return instructor.from_openai(
+            OpenAI(api_key=api_key, base_url=base_url),
+            mode=instructor.Mode.JSON_SCHEMA,
+        )
+
+    else:
+        raise ValueError(
+            f"Unsupported provider: {provider}. "
+            f"Supported: anthropic, openai, gemini, ollama, lmstudio"
+        )
+
+
+def _generate_code(
+    provider: str,
+    model: str,
+    prompt: str,
+    api_key: str = None,
+    base_url: str = None,
+) -> str:
+    """Generate Python code using structured output via instructor."""
+    client = _get_instructor_client(provider, model, api_key, base_url)
+
+    if provider == "anthropic":
+        result = client.messages.create(
+            model=model,
+            max_tokens=4096,
+            messages=[{"role": "user", "content": prompt}],
+            response_model=GeneratedCode,
+        )
+    else:
+        result = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            response_model=GeneratedCode,
+        )
+
+    return result.code
 
 
 def generate_suggested_schema(
@@ -59,7 +139,6 @@ def generate_suggested_schema(
             f"- {field['name']}: {field['field_type']} - {field['description']}{samples_str}"
         )
 
-    # Build prompt
     prompt = f"""Given this Pydantic schema and field suggestions from document analysis, generate an updated schema.
 
 CURRENT SCHEMA (as JSON Schema):
@@ -80,43 +159,7 @@ Requirements:
 
 Return only the Python code, no explanation."""
 
-    # Use raw client (not Instructor) since we want text, not structured output
-    if provider == "anthropic":
-        from anthropic import Anthropic
-        client = Anthropic(api_key=api_key, base_url=base_url)
-        response = client.messages.create(
-            model=model,
-            max_tokens=4096,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        code = response.content[0].text
-    elif provider == "openai":
-        from openai import OpenAI
-        client = OpenAI(api_key=api_key, base_url=base_url)
-        response = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        code = response.choices[0].message.content
-    elif provider == "gemini":
-        import google.generativeai as genai
-        if api_key:
-            genai.configure(api_key=api_key)
-        client = genai.GenerativeModel(model_name=model)
-        response = client.generate_content(prompt)
-        code = response.text
-    else:
-        raise ValueError(f"Unsupported provider: {provider}")
-
-    # Strip markdown code blocks if present
-    if code.startswith("```python"):
-        code = code[9:]
-    if code.startswith("```"):
-        code = code[3:]
-    if code.endswith("```"):
-        code = code[:-3]
-
-    return code.strip()
+    return _generate_code(provider, model, prompt, api_key, base_url)
 
 
 def design_initial_schema(
@@ -170,39 +213,4 @@ DESIGN RULES:
 Generate a complete Python file. Return ONLY the code, no explanation or markdown blocks.
 """
 
-    # Reuse the raw LLM call logic from generate_suggested_schema
-    # (In a real refactor, we'd consolidate this)
-    if provider == "anthropic":
-        from anthropic import Anthropic
-        client = Anthropic(api_key=api_key, base_url=base_url)
-        response = client.messages.create(
-            model=model,
-            max_tokens=4096,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        code = response.content[0].text
-    elif provider == "openai":
-        from openai import OpenAI
-        client = OpenAI(api_key=api_key, base_url=base_url)
-        response = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        code = response.choices[0].message.content
-    elif provider == "gemini":
-        import google.generativeai as genai
-        if api_key:
-            genai.configure(api_key=api_key)
-        client = genai.GenerativeModel(model_name=model)
-        response = client.generate_content(prompt)
-        code = response.text
-    else:
-        raise ValueError(f"Unsupported provider: {provider}")
-
-    # Strip markdown code blocks if present
-    if "```python" in code:
-        code = code.split("```python")[1].split("```")[0]
-    elif "```" in code:
-        code = code.split("```")[1].split("```")[0]
-
-    return code.strip()
+    return _generate_code(provider, model, prompt, api_key, base_url)

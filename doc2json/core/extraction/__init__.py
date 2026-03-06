@@ -299,7 +299,7 @@ class ExtractionEngine:
                         base_url=base_url,
                         api_key=api_key,
                     ),
-                    mode=instructor.Mode.TOOLS,
+                    mode=instructor.Mode.JSON_SCHEMA,
                 )
                 self._lmstudio_base_url = base_url
                 self._lmstudio_api_key = api_key
@@ -437,7 +437,7 @@ class ExtractionEngine:
                     base_url=getattr(self, base_url_attr),
                     api_key=getattr(self, api_key_attr),
                 ),
-                mode=instructor.Mode.JSON,
+                mode=instructor.Mode.JSON_SCHEMA,
             )
             return True
         except Exception:
